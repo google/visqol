@@ -76,6 +76,9 @@ git_repository(
     # Below is reproducible and equivalent to `tag = "v2.11.0"`
     commit = "d5b57ca93e506df258271ea00fc29cf98383a374",
     shallow_since = "1668561432 -0800",
+    # TF 2.11 relies on transitive <cstdint> includes that GCC 13 removed.
+    patch_args = ["-p1"],
+    patches = ["//:tensorflow_cstdint.patch"],
 )
 
 # Import all of TensorFlow Serving's external dependencies.
@@ -99,6 +102,37 @@ workspace()
 # Check bazel version requirement, which is stricter than TensorFlow's.
 load("@bazel_skylib//lib:versions.bzl", "versions")
 versions.check("3.7.2")
+
+# Override TF 2.11 deps that fail on GCC 15 and Xcode 16.3+ before workspace2().
+load("@org_tensorflow//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
+
+http_archive(
+    name = "com_google_googletest",
+    sha256 = "8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7",
+    strip_prefix = "googletest-1.14.0",
+    urls = ["https://github.com/google/googletest/archive/refs/tags/v1.14.0.tar.gz"],
+)
+
+tf_http_archive(
+    name = "zlib",
+    build_file = "@org_tensorflow//third_party:zlib.BUILD",
+    sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+    strip_prefix = "zlib-1.3.1",
+    system_build_file = "@org_tensorflow//third_party/systemlibs:zlib.BUILD",
+    urls = tf_mirror_urls("https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"),
+)
+
+tf_http_archive(
+    name = "flatbuffers",
+    build_file = "@org_tensorflow//third_party/flatbuffers:flatbuffers.BUILD",
+    link_files = {
+        "@org_tensorflow//third_party/flatbuffers:build_defs.bzl": "build_defs.bzl",
+    },
+    sha256 = "f97965a727d26386afaefff950badef2db3ab6af9afe23ed6d94bfb65f95f37e",
+    strip_prefix = "flatbuffers-2.0.8",
+    system_build_file = "@org_tensorflow//third_party/flatbuffers:BUILD.system",
+    urls = tf_mirror_urls("https://github.com/google/flatbuffers/archive/v2.0.8.tar.gz"),
+)
 
 load("@org_tensorflow//tensorflow:workspace2.bzl", workspace2 = "workspace")
 workspace2()
@@ -126,20 +160,6 @@ rules_pkg_dependencies()
 load("@com_google_protobuf//:protobuf_deps.bzl", "protobuf_deps")
 
 protobuf_deps()
-
-# GoogleTest/GoogleMock framework.
-git_repository(
-    name = "com_google_googletest",
-    remote = "https://github.com/google/googletest.git",
-    tag = "release-1.10.0",
-)
-
-# Google Abseil Libs
-git_repository(
-    name = "com_google_absl",
-    remote = "https://github.com/abseil/abseil-cpp.git",
-    tag = "20211102",
-)
 
 # LIBSVM
 http_archive(
