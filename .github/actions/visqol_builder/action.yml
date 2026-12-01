@@ -9,43 +9,78 @@ inputs:
   architecture:
     description: target architecture to build for
     required: true
-    build-options:
-      description: bazel build command options
-      required: false
-      default: ""
 
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
       run: |
-        bazelisk test -c opt :all ${{inputs.build-options}}
-    - shell: bash
-      run: |
-        if [[ "${{inputs.platform}}" != "windows" ]]; then
-          bazelisk test -c opt python:all ${{inputs.build-options}}
+        # Normalize backslashes and omit trailing newline so Windows avoids CRLF in PYTHON_BIN_PATH.
+        PYTHON_BIN_PATH="$(python -c 'import sys; sys.stdout.write(sys.executable.replace("\\", "/"))')"
+        export PYTHON_BIN_PATH
+
+        if [[ "$PLATFORM" == "windows" ]]; then
+          # Bazel 5.3.2 requires VC/ to contain only Auxiliary, Redist, and Tools.
+          BAZEL_VC="$(python - <<'EOF'
+        import os, pathlib, subprocess, sys
+
+        vswhere = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        vs_root = pathlib.Path(subprocess.check_output(
+            [str(vswhere), "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-latest"],
+            text=True,
+        ).strip())
+        vc_dir = vs_root / "VC"
+        entries = sorted(p.name.lower() for p in vc_dir.iterdir())
+        if entries == ["auxiliary", "redist", "tools"]:
+            sys.stdout.write(str(vc_dir))
+        else:
+            shim = pathlib.Path(os.environ.get("TEMP", os.environ["RUNNER_TEMP"])) / "bazel_vs"
+            shim_vc = shim / "VC"
+            shim_vc.mkdir(parents=True, exist_ok=True)
+            for entry in vs_root.iterdir():
+                if entry.name.lower() == "vc" or not entry.is_dir():
+                    continue
+                dst = shim / entry.name
+                if not dst.exists():
+                    subprocess.check_call(["cmd", "/c", "mklink", "/J", str(dst), str(entry)], stdout=subprocess.DEVNULL)
+            for name in ("Auxiliary", "Tools"):
+                dst = shim_vc / name
+                if not dst.exists():
+                    subprocess.check_call(["cmd", "/c", "mklink", "/J", str(dst), str(vc_dir / name)], stdout=subprocess.DEVNULL)
+            dst_redist = shim_vc / "Redist"
+            if not dst_redist.exists():
+                if (vc_dir / "Redist").exists():
+                    subprocess.check_call(["cmd", "/c", "mklink", "/J", str(dst_redist), str(vc_dir / "Redist")], stdout=subprocess.DEVNULL)
+                else:
+                    dst_redist.mkdir()
+            sys.stdout.write(str(shim_vc))
+        EOF
+        )"
+          export BAZEL_VC
         fi
-    - shell: bash
-      run: |
-        bazelisk build -c opt :all ${{inputs.build-options}}
-    - shell: bash
-      run: |
-        if [[ "${{inputs.platform}}" != "windows" ]]; then
-          bazelisk build -c opt python:all ${{inputs.build-options}}
+
+        bazelisk test -c opt :all
+        if [[ "$PLATFORM" != "windows" ]]; then
+          bazelisk test -c opt python:all
         fi
-    - shell: bash
-      run: |
-        mkdir action-product
-        cp bazel-bin/visqol action-product/
-        if [[ "${{inputs.platform}}" != "windows" ]]; then
+        bazelisk build -c opt :all
+        if [[ "$PLATFORM" != "windows" ]]; then
+          bazelisk build -c opt python:all
+        fi
+
+        mkdir -p action-product
+        if [[ "$PLATFORM" == "windows" ]]; then
+          cp bazel-bin/visqol.exe action-product/
+        else
+          cp bazel-bin/visqol action-product/
           cp bazel-bin/*_pb2.py action-product/
           cp bazel-bin/python/visqol_lib_py.so action-product/
         fi
         cp model/lattice_tcditugenmeetpackhref_ls2_nl60_lr12_bs2048_learn.005_ep2400_train1_7_raw.tflite action-product/
-        cp model/libsvm_nu_svr_model.txt  action-product/
-    - uses: actions/upload-artifact@v4
+        cp model/libsvm_nu_svr_model.txt action-product/
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: visqol-${{ inputs.platform }}-${{ inputs.architecture }}
-        path: action-product        
-        
-    
+        path: action-product
