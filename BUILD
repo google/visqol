@@ -295,6 +295,7 @@ cc_test(
     ],
     deps = [
         ":visqol_lib",
+        "@com_google_absl//absl/status",
         "@com_google_googletest//:gtest_main",
     ],
 )

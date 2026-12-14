@@ -15,9 +15,12 @@
 #include "comparison_patches_selector.h"
 
 #include <cstddef>
+#include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "amatrix.h"
 #include "audio_signal.h"
@@ -61,6 +64,32 @@ namespace {
 class ComparisonPatchesSelectorTest : public ::testing::Test {
  protected:
   ComparisonPatchesSelectorTest() {}
+};
+
+// Fake comparator that returns a caller-configured sequence of similarity
+// scores (one per reference patch row) to test DP edge cases directly.
+class FixedSimilarityComparator : public PatchSimilarityComparator {
+ public:
+  explicit FixedSimilarityComparator(std::vector<double> scores_by_patch)
+      : scores_by_patch_(std::move(scores_by_patch)) {}
+
+  PatchSimilarityResult MeasurePatchSimilarity(
+      const ImagePatch& ref_patch, const ImagePatch& deg_patch) const override {
+    PatchSimilarityResult result;
+    result.freq_band_means =
+        AMatrix<double>::Filled(ref_patch.NumRows(), 1, 0.0);
+    result.freq_band_stddevs =
+        AMatrix<double>::Filled(ref_patch.NumRows(), 1, 0.0);
+    result.freq_band_deg_energy =
+        AMatrix<double>::Filled(ref_patch.NumRows(), 1, 0.0);
+    const size_t patch_tag = static_cast<size_t>(ref_patch(0, 0));
+    result.similarity =
+        patch_tag < scores_by_patch_.size() ? scores_by_patch_[patch_tag] : 0.0;
+    return result;
+  }
+
+ private:
+  std::vector<double> scores_by_patch_;
 };
 
 TEST_F(ComparisonPatchesSelectorTest, EndPatches) {
@@ -286,5 +315,164 @@ TEST_F(ComparisonPatchesSelectorTest, BigExample) {
   EXPECT_DOUBLE_EQ(best_patches[5].deg_patch_start_time, 22);
 }
 
+TEST_F(ComparisonPatchesSelectorTest, AllNanScoresReturnInvalidArgument) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  ComparisonPatchesSelector selector(
+      std::make_unique<FixedSimilarityComparator>(
+          std::vector<double>{nan, nan}));
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 4, 0.0);
+  ref_matrix(0, 0) = 0.0;
+  ref_matrix(0, 2) = 1.0;
+  std::vector<size_t> patch_indices{0, 2};
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, patch_indices);
+  auto deg_matrix = AMatrix<double>::Filled(3, 4, 0.0);
+
+  absl::StatusOr<std::vector<PatchSimilarityResult>> result =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, patch_indices, deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/2);
+
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(ComparisonPatchesSelectorTest,
+       InteriorNanScoreDoesNotUnderflowBacktrace) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  ComparisonPatchesSelector selector(
+      std::make_unique<FixedSimilarityComparator>(
+          std::vector<double>{0.8, nan, 0.9}));
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 3, 0.0);
+  ref_matrix(0, 0) = 0.0;
+  ref_matrix(0, 1) = 1.0;
+  ref_matrix(0, 2) = 2.0;
+  std::vector<size_t> patch_indices{0, 1, 2};
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, patch_indices);
+  auto deg_matrix = AMatrix<double>::Filled(3, 3, 0.0);
+
+  absl::StatusOr<std::vector<PatchSimilarityResult>> result =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, patch_indices, deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/6);
+
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(ComparisonPatchesSelectorTest,
+       EmptyLastSearchWindowReturnsInvalidArgument) {
+  ComparisonPatchesSelector selector(
+      std::make_unique<NeurogramSimiliarityIndexMeasure>());
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 4, 1.0);
+  std::vector<size_t> patch_indices{3};
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, patch_indices);
+  auto deg_matrix = AMatrix<double>::Filled(3, 3, 1.0);
+
+  absl::StatusOr<std::vector<PatchSimilarityResult>> result =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, patch_indices, deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/0);
+
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(ComparisonPatchesSelectorTest, AllInfScoresReturnInvalidArgument) {
+  const double inf = std::numeric_limits<double>::infinity();
+  ComparisonPatchesSelector selector(
+      std::make_unique<FixedSimilarityComparator>(
+          std::vector<double>{inf, -inf}));
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 4, 0.0);
+  ref_matrix(0, 0) = 0.0;
+  ref_matrix(0, 2) = 1.0;
+  std::vector<size_t> patch_indices{0, 2};
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, patch_indices);
+  auto deg_matrix = AMatrix<double>::Filled(3, 4, 0.0);
+
+  absl::StatusOr<std::vector<PatchSimilarityResult>> result =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, patch_indices, deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/2);
+
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(ComparisonPatchesSelectorTest, CalcMaxNumPatchesAllDroppedReturnsZero) {
+  ComparisonPatchesSelector selector(nullptr);
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  EXPECT_EQ(selector_peer.CalcMaxNumPatches(
+                /*ref_patch_indices=*/{30, 60},
+                /*max_slide_offset=*/10,
+                /*num_frames=*/20),
+            0);
+}
+
+TEST_F(ComparisonPatchesSelectorTest,
+       EmptyRefPatchesOrSpectrogramReturnsCancelled) {
+  ComparisonPatchesSelector selector(
+      std::make_unique<NeurogramSimiliarityIndexMeasure>());
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto deg_matrix = AMatrix<double>::Filled(3, 4, 1.0);
+  std::vector<ImagePatch> empty_patches;
+  std::vector<size_t> empty_indices;
+  absl::StatusOr<std::vector<PatchSimilarityResult>> empty_ref_res =
+      selector_peer.FindMostOptimalDegPatches(
+          empty_patches, empty_indices, deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/1);
+  ASSERT_FALSE(empty_ref_res.ok());
+  EXPECT_EQ(empty_ref_res.status().code(), absl::StatusCode::kCancelled);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 2, 1.0);
+  std::vector<size_t> patch_indices{0};
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, patch_indices);
+  AMatrix<double> empty_deg_matrix(3, 0);
+  absl::StatusOr<std::vector<PatchSimilarityResult>> empty_deg_res =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, patch_indices, empty_deg_matrix, /*frame_duration=*/1.0,
+          /*search_window=*/1);
+  ASSERT_FALSE(empty_deg_res.ok());
+  EXPECT_EQ(empty_deg_res.status().code(), absl::StatusCode::kCancelled);
+}
+
+TEST_F(ComparisonPatchesSelectorTest,
+       MismatchedRefPatchesAndIndicesReturnsInvalidArgument) {
+  ComparisonPatchesSelector selector(
+      std::make_unique<NeurogramSimiliarityIndexMeasure>());
+  ComparisonPatchesSelectorPeer selector_peer(&selector);
+
+  auto ref_matrix = AMatrix<double>::Filled(3, 2, 1.0);
+  auto deg_matrix = AMatrix<double>::Filled(3, 4, 1.0);
+  ImagePatchCreator patch_creator(/*patch_size=*/1);
+  std::vector<ImagePatch> ref_patches =
+      patch_creator.CreatePatchesFromIndices(ref_matrix, /*patch_indices=*/{0});
+
+  absl::StatusOr<std::vector<PatchSimilarityResult>> mismatch_res =
+      selector_peer.FindMostOptimalDegPatches(
+          ref_patches, /*ref_patch_indices=*/{0, 1}, deg_matrix,
+          /*frame_duration=*/1.0, /*search_window=*/1);
+  ASSERT_FALSE(mismatch_res.ok());
+  EXPECT_EQ(mismatch_res.status().code(), absl::StatusCode::kInvalidArgument);
+}
 }  // namespace
 }  // namespace Visqol

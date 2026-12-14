@@ -12,9 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstddef>
+#include <optional>
+
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
+#include "amatrix.h"
+#include "audio_signal.h"
 #include "commandline_parser.h"
+#include "errors.h"
 #include "gtest/gtest.h"
 #include "test_utility.h"
 #include "visqol_manager.h"
@@ -140,6 +146,30 @@ TEST(ShortDuration, 5_second) {
       visqol.Run(files_to_compare[0].reference, files_to_compare[0].degraded);
   ASSERT_TRUE(status_or.ok());
   ASSERT_TRUE(status_or.value().moslqo() > kIdenticalMinMoslqo);
+}
+
+// Verify speech mode returns InputAudioTooShort rather than crashing when the
+// reference spectrogram is shorter than one VAD patch (< 29 frames).
+TEST(ShortDuration, SpeechModeTooShort) {
+  Visqol::VisqolManager visqol;
+  auto init_status = visqol.Init(
+      /*similarity_to_quality_mapper_model_string=*/
+      std::optional<absl::string_view>(std::nullopt),
+      /*use_speech_mode=*/true, /*use_unscaled_speech=*/false,
+      /*search_window=*/60, /*use_lattice_model=*/false);
+  ASSERT_TRUE(init_status.ok());
+
+  constexpr size_t kSampleRate = 16000;
+  for (size_t num_samples : {size_t{2000}, size_t{5000}}) {
+    AudioSignal ref_signal{AMatrix<double>::Filled(num_samples, 1, 0.5),
+                           kSampleRate};
+    AudioSignal deg_signal{AMatrix<double>::Filled(num_samples, 1, 0.5),
+                           kSampleRate};
+    auto status_or = visqol.Run(ref_signal, deg_signal);
+    ASSERT_FALSE(status_or.ok());
+    EXPECT_EQ(status_or.status().code(), absl::StatusCode::kInvalidArgument);
+    EXPECT_TRUE(IsInputAudioTooShort(status_or.status()));
+  }
 }
 
 }  // namespace

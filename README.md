@@ -2,6 +2,15 @@
 
 ViSQOL (Virtual Speech Quality Objective Listener) is an objective, full-reference metric for perceived audio quality. It uses a spectro-temporal measure of similarity between a reference and a test speech signal to produce a MOS-LQO (Mean Opinion Score - Listening Quality Objective) score. MOS-LQO scores range from 1 (the worst) to 5 (the best).
 
+> [!TIP]
+> For Python, GPU, or TPU support without Bazel, TensorFlow, or a C++ compiler,
+> install the pure-JAX port (`visqol-jax`) via
+> `pip install "git+https://github.com/google/visqol.git#subdirectory=jax"`.
+> It matches C++ ViSQOL v3.3.3 within 0.01 MOS-LQO, running about 5x faster on a
+> single CPU core and over 200x faster when batched on TPU v4. See
+> [Python API Usage](#python-api-usage) and
+> [jax/README.md](jax/README.md#performance).
+
 ## Table of Contents
 - [Features](#features)
 - [Build](#build)
@@ -277,11 +286,10 @@ int main(int argc, char **argv) {
 `visqol-jax` provides ViSQOL v3.3.3 (speech and audio modes, WAV I/O, and the
 `visqol-jax` CLI) in pure Python and JAX (`Python >=3.12`,
 `dependencies = ["jax>=0.5", "numpy>=1.26"]`, without TensorFlow, Bazel, or a
-C++ compiler). It executes in default `float32` JAX (`< 1e-2` MOS-LQO delta vs
-C++, median `1.5e-4`) and bundles
-`_model_data/{svr_model.txt.gz,speech_lattice.npz}`.
-See [jax/README.md](jax/README.md) for `jax.jit` and `jax.vmap` batching,
-numerical parity details, and CLI flags.
+C++ compiler). It runs in default `float32` JAX (within 0.01 MOS-LQO of C++) and
+bundles `_model_data/{svr_model.txt.gz,speech_lattice.npz}`.
+See [jax/README.md](jax/README.md) for benchmarks, `jax.jit` and `jax.vmap`
+batching, numerical parity details, and CLI flags.
 
 Install with `pip`:
 ```sh

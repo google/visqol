@@ -210,12 +210,7 @@ bool WavReader::ParseHeader() {
     }
   }
 
-  const size_t bytes_in_payload = header.data.header.size;
-  num_total_samples_ = bytes_in_payload / bytes_per_sample_;
-  num_remaining_samples_ = num_total_samples_;
-
-  if (header.format.num_channels == 0 || num_total_samples_ == 0 ||
-      bytes_in_payload % bytes_per_sample_ != 0 ||
+  if (header.format.num_channels == 0 ||
       (header.format.format_tag != kPcmFormat &&
        header.format.format_tag != kExtensibleWavFormat) ||
       (std::string(header.riff.header.id, 4) != "RIFF") ||
@@ -226,11 +221,34 @@ bool WavReader::ParseHeader() {
     return false;
   }
 
-  int64_t current_position = binary_stream_->tellg();
-  if (current_position < 0) {
+  const int64_t current_position = binary_stream_->tellg();
+  if (current_position < 0 || current_position > bytes_in_stream_) {
     ABSL_RAW_LOG(ERROR, "Error parsing WAV Header.");
     return false;
   }
+
+  size_t bytes_in_payload = header.data.header.size;
+  const size_t remaining_bytes =
+      static_cast<size_t>(bytes_in_stream_ - current_position);
+  const size_t bytes_per_frame = bytes_per_sample_ * num_channels_;
+  if (bytes_in_payload > remaining_bytes) {
+    const size_t clamped_bytes =
+        (remaining_bytes / bytes_per_frame) * bytes_per_frame;
+    ABSL_RAW_LOG(
+        WARNING,
+        "WAV header data chunk size (%zu bytes) exceeds remaining stream size "
+        "(%zu bytes); clamping to %zu bytes.",
+        bytes_in_payload, remaining_bytes, clamped_bytes);
+    bytes_in_payload = clamped_bytes;
+  }
+
+  if (bytes_in_payload == 0 || bytes_in_payload % bytes_per_frame != 0) {
+    ABSL_RAW_LOG(ERROR, "Error parsing WAV Header.");
+    return false;
+  }
+
+  num_total_samples_ = bytes_in_payload / bytes_per_sample_;
+  num_remaining_samples_ = num_total_samples_;
   pcm_offset_bytes_ = static_cast<uint64_t>(current_position);
   return true;
 }

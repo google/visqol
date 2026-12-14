@@ -48,7 +48,15 @@ AudioSignal MiscAudio::ScaleToMatchSoundPressureLevel(
     const AudioSignal& reference, const AudioSignal& degraded) {
   const double ref_spl = MiscAudio::CalcSoundPressureLevel(reference);
   const double deg_spl = MiscAudio::CalcSoundPressureLevel(degraded);
+  // Silent or subnormal degraded inputs yield -Inf SPL and +Inf scale_factor,
+  // which would turn 0.0 samples into NaN or underflowed samples into +Inf.
+  if (!std::isfinite(deg_spl)) {
+    return degraded;
+  }
   const double scale_factor = std::pow(10, (ref_spl - deg_spl) / 20);
+  if (!std::isfinite(scale_factor)) {
+    return degraded;
+  }
   const auto scaled_mat = degraded.data_matrix * scale_factor;
   AudioSignal scaled_sig{std::move(scaled_mat), degraded.sample_rate};
   return scaled_sig;

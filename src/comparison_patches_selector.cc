@@ -77,6 +77,12 @@ void ComparisonPatchesSelector::FindMostOptimalDegPatch(
 
     int past_slide_offset = -1;
     double highest_sim = std::numeric_limits<double>::lowest();
+    if (!std::isfinite(sim_result.similarity)) {
+      cumulative_similarity_dp[patch_index][slide_offset] =
+          std::numeric_limits<double>::quiet_NaN();
+      backtrace[patch_index][slide_offset] = -1;
+      continue;
+    }
     // There's no need to backtrace for the first patch index.
     if (patch_index > 0) {
       // The lower_limit parameter tells us how far we should go
@@ -96,9 +102,10 @@ void ComparisonPatchesSelector::FindMostOptimalDegPatch(
       for (; back_offset >= lower_limit; back_offset--) {
         // The current for loop is used to find out the highest cumulative score
         // achieved till the previous ref_patch_index.
-        if (cumulative_similarity_dp[patch_index - 1][back_offset] >
-            highest_sim) {
-          highest_sim = cumulative_similarity_dp[patch_index - 1][back_offset];
+        const double prev_sim =
+            cumulative_similarity_dp[patch_index - 1][back_offset];
+        if (std::isfinite(prev_sim) && prev_sim > highest_sim) {
+          highest_sim = prev_sim;
           past_slide_offset = back_offset;
         }
       }
@@ -107,10 +114,10 @@ void ComparisonPatchesSelector::FindMostOptimalDegPatch(
       // cumulative similarity score till the previous patch might be more and
       // in that case no matching patch for the current reference patch is found
       // in the degraded window.
-      if (cumulative_similarity_dp[patch_index - 1][slide_offset] >
-          sim_result.similarity) {
-        sim_result.similarity =
-            cumulative_similarity_dp[patch_index - 1][slide_offset];
+      const double skip_sim =
+          cumulative_similarity_dp[patch_index - 1][slide_offset];
+      if (std::isfinite(skip_sim) && skip_sim > sim_result.similarity) {
+        sim_result.similarity = skip_sim;
         past_slide_offset = slide_offset;
       }
     }
@@ -126,9 +133,9 @@ size_t ComparisonPatchesSelector::CalcMaxNumPatches(
 
   if (num_patches) {
     // The last patch can start up to half a patch away.
-    while (ref_patch_indices[num_patches - 1] -
-               floor(num_frames_per_patch / 2) >
-           num_frames_in_deg_spectro) {
+    while (num_patches > 0 && ref_patch_indices[num_patches - 1] -
+                                      floor(num_frames_per_patch / 2) >
+                                  num_frames_in_deg_spectro) {
       num_patches--;
     }
   }
@@ -142,6 +149,16 @@ ComparisonPatchesSelector::FindMostOptimalDegPatches(
     const std::vector<size_t>& ref_patch_indices,
     const AMatrix<double>& spectrogram_data, const double frame_duration,
     const int search_window_radius) const {
+  if (ref_patches.size() != ref_patch_indices.size()) {
+    return absl::InvalidArgumentError(
+        "Reference patches and indices must have the same size.");
+  }
+  if (ref_patches.empty() || spectrogram_data.NumCols() == 0) {
+    return absl::Status(
+        absl::StatusCode::kCancelled,
+        "Degraded file was too short, different, or misaligned to score any "
+        "of the reference patches.");
+  }
   const size_t num_frames_per_patch = ref_patches[0].NumCols();
   const size_t num_frames_in_deg_spectro = spectrogram_data.NumCols();
   const double patch_duration = frame_duration * num_frames_per_patch;
@@ -188,29 +205,36 @@ ComparisonPatchesSelector::FindMostOptimalDegPatches(
   double max_similarity_score = std::numeric_limits<double>::lowest();
   // The patch index for the last reference patch.
   int last_index = num_patches - 1;
+  int last_ref_frame = ref_patch_indices[last_index];
+  int num_deg_frames = num_frames_in_deg_spectro;
   // The last_offset stores the offset at which the last reference patch got the
   // maximal similarity score over all the reference patches.
-  int last_offset;
-  int lower_limit = std::max(
-      0, static_cast<int>(ref_patch_indices[last_index] - search_window));
+  int last_offset = -1;
+  int lower_limit = std::max(0, last_ref_frame - search_window);
+  int upper_limit =
+      std::min(last_ref_frame + search_window, num_deg_frames - 1);
   // The for loop is used to find the offset which maximizes the similarity
   // score across all the patches.
-  for (int slide_offset = lower_limit;
-       slide_offset <= ref_patch_indices[last_index] + search_window;
+  for (int slide_offset = lower_limit; slide_offset <= upper_limit;
        slide_offset++) {
-    if (slide_offset >= num_frames_in_deg_spectro) {
-      // The frame offset for degraded start patch cannot be more than the
-      // number of frames in the degraded spectrogram.
-      break;
-    }
-    if (cumulative_similarity_dp[last_index][slide_offset] >
-        max_similarity_score) {
-      max_similarity_score = cumulative_similarity_dp[last_index][slide_offset];
+    const double score = cumulative_similarity_dp[last_index][slide_offset];
+    if (std::isfinite(score) &&
+        (last_offset < 0 || score > max_similarity_score)) {
+      max_similarity_score = score;
       last_offset = slide_offset;
     }
   }
+  if (last_offset < 0) {
+    return absl::InvalidArgumentError(
+        "Unable to find a valid degraded patch alignment.");
+  }
 
   for (int patch_index = num_patches - 1; patch_index >= 0; patch_index--) {
+    if (last_offset < 0 || last_offset >= num_deg_frames) {
+      return absl::InvalidArgumentError(
+          "Invalid degraded patch offset encountered during alignment "
+          "backtracing.");
+    }
     // This sets the reference and degraded patch start and end times.
     ImagePatch ref_patch = ref_patches[patch_index];
     ImagePatch deg_patch = BuildDegradedPatch(

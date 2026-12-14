@@ -14,8 +14,11 @@
 
 #include "visqol_api.h"
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
@@ -327,6 +330,92 @@ TEST(VisqolApi, speech_mode_with_unscaled_mapping) {
   auto sim_result = result.value();
   EXPECT_NEAR(kConformanceCA01PerfectScoreLattice, sim_result.moslqo(),
               kTolerance);
+}
+
+TEST(VisqolApi, RejectsHugeFloat64PcmSamples) {
+  VisqolConfig config;
+  config.mutable_audio()->set_sample_rate(kSampleRate);
+
+  VisqolApi visqol;
+  ASSERT_TRUE(visqol.Create(config).ok());
+
+  const size_t num_samples = kSampleRate * 2;
+  for (const double sample_val : {1.0e11, 1.0e160}) {
+    std::vector<double> ref_data(num_samples, sample_val);
+    std::vector<double> deg_data(num_samples, sample_val);
+
+    auto result = visqol.Measure(absl::MakeConstSpan(ref_data),
+                                 absl::MakeConstSpan(deg_data));
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  }
+}
+
+TEST(VisqolApi, RejectsNanAndInfPcmSamples) {
+  VisqolConfig config;
+  config.mutable_audio()->set_sample_rate(kSampleRate);
+
+  VisqolApi visqol;
+  ASSERT_TRUE(visqol.Create(config).ok());
+
+  const size_t num_samples = kSampleRate * 2;
+  std::vector<double> valid_data(num_samples, 0.1);
+  std::vector<double> nan_data(num_samples, 0.1);
+  nan_data[num_samples / 2] = std::numeric_limits<double>::quiet_NaN();
+
+  auto nan_result = visqol.Measure(absl::MakeConstSpan(nan_data),
+                                   absl::MakeConstSpan(valid_data));
+  ASSERT_FALSE(nan_result.ok());
+  EXPECT_EQ(nan_result.status().code(), absl::StatusCode::kInvalidArgument);
+
+  std::vector<double> inf_data(num_samples, 0.1);
+  inf_data[num_samples / 2] = std::numeric_limits<double>::infinity();
+
+  auto inf_result = visqol.Measure(absl::MakeConstSpan(valid_data),
+                                   absl::MakeConstSpan(inf_data));
+  ASSERT_FALSE(inf_result.ok());
+  EXPECT_EQ(inf_result.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST(VisqolApi, AcceptsStrangeButValidPcmSamples) {
+  VisqolConfig config;
+  config.mutable_audio()->set_sample_rate(kSampleRate);
+
+  VisqolApi visqol;
+  ASSERT_TRUE(visqol.Create(config).ok());
+
+  constexpr double kPi = 3.14159265358979323846;
+  const size_t num_samples = kSampleRate * 2;
+  std::vector<double> unit_tone(num_samples);
+  std::vector<double> large_tone(num_samples);
+  std::vector<double> subnormal_deg(num_samples, 0.0);
+  for (size_t i = 0; i < num_samples; ++i) {
+    const double s = std::sin(2.0 * kPi * 440.0 * i / kSampleRate);
+    unit_tone[i] = 0.5 * s;
+    // Unnormalized 32-bit integer PCM scale (< kMaxValidSampleMagnitude).
+    large_tone[i] = 1.0e9 * s;
+    if (i % 2 == 0) {
+      subnormal_deg[i] = 1.0e-200;
+    }
+  }
+  std::vector<double> silence(num_samples, 0.0);
+
+  auto verify_valid_result = [](const auto& res) {
+    ASSERT_TRUE(res.ok()) << res.status();
+    EXPECT_TRUE(std::isfinite(res->vnsim()));
+    EXPECT_TRUE(std::isfinite(res->moslqo()));
+    EXPECT_GE(res->moslqo(), 1.0);
+    EXPECT_LE(res->moslqo(), 5.0);
+  };
+
+  verify_valid_result(visqol.Measure(absl::MakeConstSpan(large_tone),
+                                     absl::MakeConstSpan(large_tone)));
+  verify_valid_result(visqol.Measure(absl::MakeConstSpan(silence),
+                                     absl::MakeConstSpan(silence)));
+  verify_valid_result(visqol.Measure(absl::MakeConstSpan(unit_tone),
+                                     absl::MakeConstSpan(silence)));
+  verify_valid_result(visqol.Measure(absl::MakeConstSpan(unit_tone),
+                                     absl::MakeConstSpan(subnormal_deg)));
 }
 
 }  // namespace
