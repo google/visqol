@@ -15,15 +15,20 @@
 #include "vad_patch_creator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/substitute.h"
 #include "amatrix.h"
 #include "analysis_window.h"
 #include "audio_signal.h"
+#include "errors.h"
 #include "misc_math.h"
 #include "rms_vad.h"
 
@@ -59,21 +64,56 @@ std::vector<double> VadPatchCreator::GetVoiceActivity(
 absl::StatusOr<std::vector<size_t>> VadPatchCreator::CreateRefPatchIndices(
     const AMatrix<double>& spectrogram, const AudioSignal& ref_signal,
     const AnalysisWindow& window) const {
-  const auto norm_mat = MiscMath::Normalize(ref_signal.data_matrix);
-  const AudioSignal norm_sig{norm_mat, ref_signal.sample_rate};
-  const double frame_size = window.size * window.overlap;
-  const size_t patch_sample_len = patch_size_ * frame_size;
+  if (patch_size_ < 2) {
+    return absl::InvalidArgumentError(
+        absl::Substitute("Patch size ($0) must be at least 2.", patch_size_));
+  }
   const size_t spectrum_length = spectrogram.NumCols();
   const size_t first_patch_idx = patch_size_ / 2 - 1;
+  // Ensure that the spectrum is at least as big as a single patch.
+  if (spectrum_length < first_patch_idx ||
+      spectrum_length - first_patch_idx < patch_size_) {
+    return InputAudioTooShort(absl::Substitute(
+        "Reference spectrum size ($0) smaller than minimum patch size.",
+        spectrum_length));
+  }
+
+  const double frame_size = window.size * window.overlap;
+  const double raw_patch_sample_len = patch_size_ * frame_size;
+  if (!std::isfinite(raw_patch_sample_len) || frame_size < 1.0 ||
+      raw_patch_sample_len >=
+          static_cast<double>(std::numeric_limits<size_t>::max())) {
+    return absl::InvalidArgumentError(absl::Substitute(
+        "Invalid analysis window frame size ($0) or patch sample length.",
+        frame_size));
+  }
+
   const size_t patch_count = (spectrum_length - first_patch_idx) / patch_size_;
+  const size_t patch_sample_len = static_cast<size_t>(raw_patch_sample_len);
+  const size_t num_rows = ref_signal.data_matrix.NumRows();
+  if (ref_signal.data_matrix.NumCols() == 0 || num_rows < first_patch_idx ||
+      patch_sample_len > (num_rows - first_patch_idx) / patch_count) {
+    return InputAudioTooShort(absl::Substitute(
+        "Reference signal length ($0) smaller than required VAD samples.",
+        num_rows));
+  }
   const size_t total_sample_count = patch_count * patch_sample_len;
-  std::vector<size_t> refPatchIndices;
-  refPatchIndices.reserve(patch_count);
+
+  const auto norm_mat = MiscMath::Normalize(ref_signal.data_matrix);
+  const AudioSignal norm_sig{norm_mat, ref_signal.sample_rate};
 
   // Pass the reference signal to the VAD to determine which frames have voice
   // activity.
-  const auto vad_res = GetVoiceActivity(norm_sig, first_patch_idx,
-                                        total_sample_count, frame_size);
+  const auto vad_res =
+      GetVoiceActivity(norm_sig, first_patch_idx, total_sample_count,
+                       static_cast<size_t>(frame_size));
+  if (vad_res.size() < patch_count * patch_size_) {
+    return absl::InvalidArgumentError(
+        "Voice activity results shorter than expected patch count.");
+  }
+
+  std::vector<size_t> refPatchIndices;
+  refPatchIndices.reserve(patch_count);
 
   // Based on the frame VAD data, determine which reference patches to include
   // in the comparison.

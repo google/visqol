@@ -1,4 +1,3 @@
-"""Tests for google3.third_party.visqol.python.visqol_lib_py."""
 from concurrent import futures
 import os
 
@@ -63,7 +62,7 @@ class VisqolLibPyTest(unittest.TestCase):
         try:
           results.append(f.result())
         except Exception as ex:  # pylint: disable=broad-except
-          e = ex  # This assigment works around pytype bug http://b/136279340.
+          e = ex  # Work around pytype exception variable scoping.
           msg = (
               'Execution of method %s with args %s in a separate thread failed.'
               % (method, args))

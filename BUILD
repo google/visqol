@@ -295,6 +295,7 @@ cc_test(
     ],
     deps = [
         ":visqol_lib",
+        "@com_google_absl//absl/status",
         "@com_google_googletest//:gtest_main",
     ],
 )
@@ -386,6 +387,7 @@ cc_test(
     srcs = ["tests/comparison_patches_selector_test.cc"],
     deps = [
         ":visqol_lib",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest_main",
     ],
