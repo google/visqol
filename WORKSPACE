@@ -2,7 +2,7 @@
 # Platform Independent #
 ########################
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository", "new_git_repository")
+load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
 # The order of importing the archives is very important here.  In particular, tensorflow's
 # workspace import function imports a version of pybind11 and protobuf that are older and
@@ -195,26 +195,38 @@ cc_library(
 )
 
 # PFFFT
-new_git_repository(
+http_archive(
     name = "pffft_lib",
-    commit = "7c3b5a7dc510a0f513b9c5b6dc5b56f7aeeda422",
-    shallow_since = "1644946905 +0000",
     build_file_content = """
 cc_library(
     name = "pffft_lib",
-    srcs = glob(["pffft.c"]),
-    hdrs = glob(["pffft.h"]),
+    srcs = [
+        "src/pffft.c",
+        "src/pffft_common.c",
+        "src/pffft_priv_impl.h",
+        "src/sse2neon.h",
+    ] + glob([
+        "src/simd/*.h",
+    ]),
+    hdrs = ["include/pffft/pffft.h"],
     copts = select({
-    "@bazel_tools//src/conditions:windows": [
-        "/D_USE_MATH_DEFINES",
-        "/W0",
+        "@bazel_tools//src/conditions:windows": [
+            "/D_USE_MATH_DEFINES",
+            "/W0",
+        ],
+        "//conditions:default": [],
+    }),
+    defines = ["PFFFT_STATIC_DEFINE"],
+    includes = [
+        "include",
+        "include/pffft",
     ],
-    "//conditions:default": [
-    ]}),
     visibility = ["//visibility:public"],
 )
 """,
-    remote = "https://bitbucket.org/jpommier/pffft.git",
+    sha256 = "e7e95e930fcaaeeef3c70d23f4d280fcbdd3767c7a2fdb6a7c8ef27157d13ae9",
+    strip_prefix = "pffft-1.3.2",
+    urls = ["https://github.com/marton78/pffft/archive/refs/tags/v1.3.2.tar.gz"],
 )
 
 bind(

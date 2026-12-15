@@ -21,6 +21,7 @@
 #include <valarray>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/substitute.h"
 #include "amatrix.h"
@@ -89,6 +90,11 @@ absl::StatusOr<Spectrogram> GammatoneSpectrogramBuilder::Build(
     AMatrix<double> row_means = filtered_signal.Mean(kDimension::ROW);
     std::transform(row_means.begin(), row_means.end(), row_means.begin(),
                    [](decltype(*row_means.begin())& d) { return sqrt(d); });
+    if (std::any_of(row_means.cbegin(), row_means.cend(),
+                    [](double val) { return !std::isfinite(val); })) {
+      return absl::InvalidArgumentError(
+          "Spectrogram contains non-finite values.");
+    }
     // Set this filtered frame as a column in the spectrogram.
     out_matrix.SetColumn(i, std::move(row_means));
   }

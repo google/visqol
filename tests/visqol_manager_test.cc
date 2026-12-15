@@ -17,6 +17,8 @@
 #include <cstddef>
 
 #include "absl/status/status.h"
+#include "amatrix.h"
+#include "audio_signal.h"
 #include "commandline_parser.h"
 #include "conformance.h"
 #include "file_path.h"
@@ -452,6 +454,27 @@ TEST(VisqolCommandLineTest, ZeroLagOnidenticalFiles) {
   ASSERT_TRUE(status_or.ok());
   SimilarityResultMsg sim_result_msg = status_or.value();
   EXPECT_NEAR(0.0, status_or.value().alignment_lag_s(), kLagTolerance);
+}
+
+TEST(VisqolCommandLineTest, RejectsZeroSampleRateSignals) {
+  const Visqol::CommandLineArgs cmd_args = CommandLineArgsHelper("", "");
+  Visqol::VisqolManager visqol;
+  auto status = visqol.Init(
+      cmd_args.similarity_to_quality_mapper_model, cmd_args.use_speech_mode,
+      cmd_args.use_unscaled_speech_mos_mapping, cmd_args.search_window_radius,
+      cmd_args.use_lattice_model);
+  ASSERT_TRUE(status.ok());
+
+  const AudioSignal ref_signal{
+      AMatrix<double>::Filled(/*rows=*/8, /*cols=*/1, /*val=*/0.1),
+      /*sample_rate=*/0};
+  AudioSignal deg_signal{
+      AMatrix<double>::Filled(/*rows=*/8, /*cols=*/1, /*val=*/0.1),
+      /*sample_rate=*/0};
+
+  auto status_or = visqol.Run(ref_signal, deg_signal);
+  ASSERT_FALSE(status_or.ok());
+  EXPECT_EQ(status_or.status().code(), absl::StatusCode::kInvalidArgument);
 }
 
 }  // namespace

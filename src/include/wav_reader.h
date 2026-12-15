@@ -44,8 +44,8 @@ class WavReader {
   bool IsHeaderValid() const;
 
   /**
-   * Returns the total number of samples defined in the WAV header. Note that
-   * the actual number of samples in the file can differ.
+   * Returns the total number of samples defined in the WAV header, clamped to
+   * the remaining complete frames available in the stream.
    */
   size_t GetNumTotalSamples() const;
 

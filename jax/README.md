@@ -6,9 +6,10 @@ ViSQOL v3.3.3 (speech and audio modes) in pure Python and JAX.
 without TensorFlow, TFLite, libsvm, Armadillo, PFFFT, or C++ runtime
 dependencies. Only `jax` and `numpy`
 (`dependencies = ["jax>=0.5", "numpy>=1.26"]`) and the Python standard library
-are required at runtime, default `float32` execution matches C++ `v3.3.3` within
-`< 1e-2` MOS-LQO delta (median `1.5e-4`), and warm `jax.jit` CPU execution runs
-3x-5.5x faster than `-c opt` C++ ViSQOL on conformance clips.
+are required at runtime. In default `float32`, it matches C++ `v3.3.3` within
+0.01 MOS-LQO and runs about 5x faster on a single CPU core, 19x faster on 8 CPU
+cores, and over 200x faster than single-threaded C++ when batched on TPU v4
+(see [Performance](#performance)).
 
 > [!IMPORTANT]
 > `visqol-jax` reproduces `google/visqol` `v3.3.3` numerically in `float32`,
@@ -173,7 +174,7 @@ clips:
 
 | Metric | Tolerance / Measured Delta vs C++ | Notes |
 |---|---:|---|
-| `moslqo` (all conformance and edge cases) | `< 1e-2` (median `1.5e-4`) | Finite `float32` outputs across speech lattice, speech exponential, and audio nu-SVR |
+| `moslqo` (all conformance and edge cases) | `< 1e-2` (median `1.9e-4` CPU / `2.9e-4` TPU v4) | Finite `float32` outputs across speech lattice, speech exponential, and audio nu-SVR (34/34 exact sample lags and patch counts) |
 | `moslqo` (audio nu-SVR conformance clips) | `< 2e-3` (`4.37e-4` max) | Tested across `conformance_testdata_subset` and 5 s cropped clips |
 | `vnsim` | `< 1e-2` (`< 2e-3` audio conformance) | Mean across active ERB frequency bands |
 | `alignment_lag_s` / `center_freq_bands` | Exact sample lag / `rtol <= 1e-6` | Exact sample lag and `float32`-rounded seconds lag |
@@ -186,9 +187,21 @@ slices use masked and compacted arrays rather than data-dependent crops.
 Same-length clips reuse compiled XLA executables regardless of lag, silence, or
 active VAD patch count.
 
-Measured on Linux x86_64 CPU against `-c opt` C++ `google/visqol` `v3.3.3`
-(batch steady-state time per pair via `--batch_input_csv` to exclude process
-startup and model loading):
+Warm `jax.jit` speedups against `-c opt` C++ `VisqolApi` (`v3.3.3`, default
+`float32`; C++ `Measure` is single-threaded per clip, so 8-core C++ runs 8
+worker processes):
+
+| Setup | vs. 1-core C++ | vs. 8-core C++ | Details |
+|---|---:|---:|---|
+| 1-core CPU, single clip | 3.8x-8.4x (5.4x geomean) | - | 3.9-8.4 s cold compile |
+| 8-core CPU, single clip | 12.9x-22.6x (18.7x geomean) | - | XLA parallelizes within a clip |
+| 8-core CPU, `vmap` batch | ~26x | 4.3x-4.7x | 27 clips/s (3 s speech), 3.5 clips/s (5 s audio) |
+| TPU v4, single clip | 35x-71x | - | 17 ms (3 s speech) to 298 ms (20 s 48 kHz) |
+| TPU v4, 2-core `vmap` | ~230x | ~39x | 249 clips/s (3 s speech), 29 clips/s (5 s audio) |
+
+Per-clip Linux x86_64 CPU measurements against `-c opt` C++ `google/visqol`
+`v3.3.3` (batch steady-state time per pair via `--batch_input_csv` to exclude
+process startup and model loading):
 
 | Clip (mode, duration, sample rate) | JAX f32 cold | JAX f32 warm | C++ `-c opt` (steady) | f32 speedup |
 |---|---:|---:|---:|---:|

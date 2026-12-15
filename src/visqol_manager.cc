@@ -14,6 +14,8 @@
 
 #include "visqol_manager.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
@@ -253,6 +255,27 @@ absl::Status VisqolManager::ErrorIfNotInitialized() {
 
 absl::Status VisqolManager::ValidateInputAudio(const AudioSignal& ref_signal,
                                                const AudioSignal& deg_signal) {
+  if (ref_signal.sample_rate == 0 || deg_signal.sample_rate == 0) {
+    return absl::InvalidArgumentError(
+        "Input audio sample rate must be greater than 0.");
+  }
+
+  // Upper amplitude bound covering unnormalized 32-bit integer PCM (~2.15e9)
+  // while leaving headroom against float overflow in pffft FFT stages and
+  // double overflow in squared energy computations.
+  constexpr double kMaxValidSampleMagnitude = 1e10;
+  auto is_corrupted = [](double sample) {
+    return !std::isfinite(sample) ||
+           std::abs(sample) > kMaxValidSampleMagnitude;
+  };
+  if (std::any_of(ref_signal.data_matrix.cbegin(),
+                  ref_signal.data_matrix.cend(), is_corrupted) ||
+      std::any_of(deg_signal.data_matrix.cbegin(),
+                  deg_signal.data_matrix.cend(), is_corrupted)) {
+    return absl::InvalidArgumentError(
+        "Input audio contains non-finite or out-of-range PCM samples.");
+  }
+
   // Warn if there is an excessive difference in durations.
   double ref_duration = ref_signal.GetDuration();
   double deg_duration = deg_signal.GetDuration();
